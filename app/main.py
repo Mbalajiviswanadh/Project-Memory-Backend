@@ -1,0 +1,40 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.router import api_router
+from app.core.config import get_settings
+from app.db.neo4j import close_driver
+from app.db.postgres import init_db
+from app.mcp.auth import McpAuthMiddleware
+from app.mcp.server import mcp, mcp_app
+from app.services import graph_repo
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    await init_db()
+    await graph_repo.ensure_schema()
+    async with mcp.session_manager.run():
+        yield
+    await close_driver()
+
+
+settings = get_settings()
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"],
+    expose_headers=["Mcp-Session-Id"],
+)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+app.include_router(api_router)
+# Mounted last at "/" so /api and /health win; the MCP endpoint is served at /mcp.
+app.mount("/", McpAuthMiddleware(mcp_app))

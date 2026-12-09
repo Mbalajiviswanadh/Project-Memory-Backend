@@ -1,0 +1,52 @@
+"""Embedding factory with a per-model index identity.
+
+Vectors from different models are not comparable, so every model/dimension pair gets
+its own Neo4j property and vector index. Switching models never corrupts old data.
+"""
+import asyncio
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+
+from app.core.config import get_settings
+
+
+@dataclass(frozen=True)
+class EmbeddingSpec:
+    model: str
+    dim: int
+    slug: str
+
+    @property
+    def index_name(self) -> str:
+        return f"memory_{self.slug}_{self.dim}"
+
+    @property
+    def property_name(self) -> str:
+        return f"emb_{self.slug}_{self.dim}"
+
+
+@lru_cache
+def get_spec() -> EmbeddingSpec:
+    s = get_settings()
+    slug = re.sub(r"[^a-z0-9]+", "_", f"{s.embedding_provider}_{s.embedding_model}".lower()).strip("_")
+    return EmbeddingSpec(model=s.embedding_model, dim=s.embedding_dim, slug=slug[:60])
+
+
+@lru_cache
+def _get_embeddings():
+    s = get_settings()
+    if s.embedding_provider == "local":
+        from langchain_huggingface import HuggingFaceEmbeddings
+
+        return HuggingFaceEmbeddings(model_name=s.embedding_model, encode_kwargs={"normalize_embeddings": True})
+    if s.embedding_provider == "gemini":
+        from langchain_google_genai import GoogleGenerativeAIEmbeddings
+
+        return GoogleGenerativeAIEmbeddings(model=s.embedding_model, output_dimensionality=s.embedding_dim)
+    raise ValueError(f"Unknown embedding provider: {s.embedding_provider}")
+
+
+async def embed_text(text: str) -> list[float]:
+    """Embedding is CPU-bound for local models, so run it off the event loop."""
+    return await asyncio.to_thread(_get_embeddings().embed_query, text)

@@ -1,0 +1,25 @@
+[project]
+name = "projectmemory-backend"
+version = "0.1.0"
+description = "Shared memory layer for LLMs and agents, exposed as a remote MCP server"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.32",
+  "pydantic-settings>=2.6",
+  "sqlalchemy[asyncio]>=2.0",
+  "asyncpg>=0.30",
+  "neo4j>=5.26",
+  "redis>=5.2",
+  "arq>=0.26",
+  "mcp>=2.0",
+  "pyjwt>=2.9",
+  "langchain>=0.3",
+  "langchain-groq>=0.2",
+  "langchain-huggingface>=0.1",
+  "langchain-google-genai>=2.0",
+  "sentence-transformers>=3.3",
+]
+
+[tool.uv]
+package = false
