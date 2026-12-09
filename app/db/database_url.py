@@ -31,7 +31,8 @@ def get_database_url(database_url: str | None = None) -> str:
         query_params["ssl"] = sslmode
 
     host = (parts.hostname or "").lower()
-    if "ssl" not in query_params and host and host not in _LOCAL_HOSTS:
+    # Add ssl=require only for FQDN/public hosts (not localhost or single-label Render internal hosts)
+    if "ssl" not in query_params and "." in host and host not in _LOCAL_HOSTS:
         query_params["ssl"] = "require"
 
     return urlunsplit((scheme, parts.netloc, parts.path, urlencode(query_params), parts.fragment))
