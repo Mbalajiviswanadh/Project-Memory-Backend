@@ -51,21 +51,28 @@ async def ingest_event(event_id: uuid.UUID) -> None:
         event.status = "processing"
         await session.commit()
 
+        stage = "extract"
         try:
             log.info("Ingest started event=%s chars=%d", event_id, len(event.content))
             extraction = await extract(event.content)
+            log.info("Ingest extracted event=%s items=%d", event_id, len(extraction.memories))
             stored = 0
             for m in extraction.memories:
+                stage = "embed"
                 vector = await embed_text(m.text)
+
+                stage = "vector_search"
                 similar = await graph_repo.vector_search(user_id, vector, k=5)
                 similar = [x for x in similar if x["valid"]]
 
                 if similar and similar[0]["score"] >= s.dedupe_threshold:
                     continue  # already known
 
+                stage = "conflict_check"
                 candidates = [x for x in similar if x["score"] >= s.conflict_threshold]
                 outdated = await find_superseded(m.text, candidates)
 
+                stage = "store"
                 await _store_memory(session, user_id, event.id, m, vector)
                 stored += 1
                 for old_id in outdated:
@@ -77,6 +84,6 @@ async def ingest_event(event_id: uuid.UUID) -> None:
             event.status = "done"
             log.info("Ingest done event=%s extracted=%d stored=%d", event_id, len(extraction.memories), stored)
         except Exception as exc:  # noqa: BLE001 - recorded on the event for debugging
-            log.exception("Ingestion failed for event %s: %s", event_id, exc)
-            event.status, event.error = "failed", str(exc)[:2000]
+            log.exception("Ingestion failed event=%s stage=%s: %s", event_id, stage, exc)
+            event.status, event.error = "failed", f"[{stage}] {type(exc).__name__}: {exc}"[:2000]
         await session.commit()

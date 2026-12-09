@@ -4,11 +4,15 @@ Vectors from different models are not comparable, so every model/dimension pair 
 its own Neo4j property and vector index. Switching models never corrupts old data.
 """
 import asyncio
+import logging
+import os
 import re
 from dataclasses import dataclass
 from functools import lru_cache
 
 from app.core.config import get_settings
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,8 @@ def _get_embeddings():
 
         return HuggingFaceEmbeddings(model_name=s.embedding_model, encode_kwargs={"normalize_embeddings": True})
     if s.embedding_provider == "gemini":
+        if not (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")):
+            raise RuntimeError("Missing GOOGLE_API_KEY or GEMINI_API_KEY for EMBEDDING_PROVIDER=gemini")
         from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
         return GoogleGenerativeAIEmbeddings(model=s.embedding_model, output_dimensionality=s.embedding_dim)
@@ -48,5 +54,13 @@ def _get_embeddings():
 
 
 async def embed_text(text: str) -> list[float]:
-    """Embedding is CPU-bound for local models, so run it off the event loop."""
-    return await asyncio.to_thread(_get_embeddings().embed_query, text)
+    """Embed text using the configured provider, with clear error reporting."""
+    s = get_settings()
+    try:
+        emb = _get_embeddings()
+        if hasattr(emb, "aembed_query"):
+            return await emb.aembed_query(text)
+        return await asyncio.to_thread(emb.embed_query, text)
+    except Exception as exc:
+        log.error("Embedding failed (provider=%s, model=%s): %s", s.embedding_provider, s.embedding_model, exc)
+        raise
