@@ -1,3 +1,4 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -11,6 +12,20 @@ from app.mcp.auth import McpAuthMiddleware
 from app.mcp.server import mcp, mcp_app
 from app.oauth import router as oauth_router
 from app.services import graph_repo
+
+
+def _configure_logging() -> None:
+    app_logger = logging.getLogger("app")
+    if not app_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(levelname)s [%(name)s] %(message)s"))
+        app_logger.addHandler(handler)
+    app_logger.setLevel(logging.INFO)
+    app_logger.propagate = False
+    logging.getLogger("neo4j.notifications").setLevel(logging.ERROR)
+
+
+_configure_logging()
 
 
 @asynccontextmanager

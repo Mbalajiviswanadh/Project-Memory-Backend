@@ -52,7 +52,9 @@ async def ingest_event(event_id: uuid.UUID) -> None:
         await session.commit()
 
         try:
+            log.info("Ingest started event=%s chars=%d", event_id, len(event.content))
             extraction = await extract(event.content)
+            stored = 0
             for m in extraction.memories:
                 vector = await embed_text(m.text)
                 similar = await graph_repo.vector_search(user_id, vector, k=5)
@@ -65,6 +67,7 @@ async def ingest_event(event_id: uuid.UUID) -> None:
                 outdated = await find_superseded(m.text, candidates)
 
                 await _store_memory(session, user_id, event.id, m, vector)
+                stored += 1
                 for old_id in outdated:
                     await session.execute(
                         update(Memory).where(Memory.id == uuid.UUID(old_id)).values(valid_to=datetime.now(timezone.utc))
@@ -72,7 +75,8 @@ async def ingest_event(event_id: uuid.UUID) -> None:
                     await graph_repo.close_memory(user_id, old_id)
 
             event.status = "done"
+            log.info("Ingest done event=%s extracted=%d stored=%d", event_id, len(extraction.memories), stored)
         except Exception as exc:  # noqa: BLE001 - recorded on the event for debugging
-            log.exception("Ingestion failed for event %s", event_id)
+            log.exception("Ingestion failed for event %s: %s", event_id, exc)
             event.status, event.error = "failed", str(exc)[:2000]
         await session.commit()
