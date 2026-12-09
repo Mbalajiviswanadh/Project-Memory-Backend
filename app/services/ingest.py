@@ -14,13 +14,28 @@ from app.services.extraction import ExtractedMemory, extract
 from app.services.resolution import find_superseded
 
 log = logging.getLogger(__name__)
+_SELF_ALIASES = frozenset({"user", "the user", "i", "me", "myself", "self"})
 
 
 def _key(name: str) -> str:
     return " ".join(name.lower().split())
 
 
-async def _store_memory(session, user_id: str, event_id: uuid.UUID, m: ExtractedMemory, vector: list[float]) -> uuid.UUID:
+def _canonical_entity(name: str, entity_type: str, known_user_name: str | None) -> dict:
+    k = _key(name)
+    if k in _SELF_ALIASES or (known_user_name and k == _key(known_user_name)):
+        return {"key": "user", "name": known_user_name or "User", "type": "person"}
+    return {"key": k, "name": name.strip(), "type": entity_type}
+
+
+async def _store_memory(
+    session,
+    user_id: str,
+    event_id: uuid.UUID,
+    m: ExtractedMemory,
+    vector: list[float],
+    known_user_name: str | None = None,
+) -> uuid.UUID:
     memory = Memory(
         user_id=uuid.UUID(user_id), event_id=event_id, content=m.text, kind=m.kind,
         importance=m.importance, embedding_model=get_spec().model,
@@ -28,12 +43,21 @@ async def _store_memory(session, user_id: str, event_id: uuid.UUID, m: Extracted
     session.add(memory)
     await session.flush()
 
-    entities = {_key(e.name): {"key": _key(e.name), "name": e.name, "type": e.type} for e in m.entities}
+    entities: dict[str, dict] = {}
+    for e in m.entities:
+        ent = _canonical_entity(e.name, e.type, known_user_name)
+        if ent["key"]:
+            entities[ent["key"]] = ent
+
     relations = []
     for r in m.relations:
-        for name in (r.subject, r.object):  # make sure relation endpoints exist as nodes
-            entities.setdefault(_key(name), {"key": _key(name), "name": name, "type": "concept"})
-        relations.append({"subject": _key(r.subject), "object": _key(r.object), "predicate": r.predicate})
+        subj = _canonical_entity(r.subject, "person", known_user_name)
+        obj = _canonical_entity(r.object, "concept", known_user_name)
+        if not subj["key"] or not obj["key"] or subj["key"] == obj["key"]:
+            continue  # skip empty endpoints or redundant self-loops
+        entities.setdefault(subj["key"], subj)
+        entities.setdefault(obj["key"], obj)
+        relations.append({"subject": subj["key"], "object": obj["key"], "predicate": r.predicate})
 
     await graph_repo.add_memory(
         user_id, str(memory.id), m.text, m.kind, m.importance, vector, list(entities.values()), relations
@@ -54,8 +78,16 @@ async def ingest_event(event_id: uuid.UUID) -> None:
         stage = "extract"
         try:
             log.info("Ingest started event=%s chars=%d", event_id, len(event.content))
-            extraction = await extract(event.content)
-            log.info("Ingest extracted event=%s items=%d", event_id, len(extraction.memories))
+            existing_entities = await graph_repo.list_entities(user_id, limit=30)
+            user_node = next((e for e in existing_entities if e["key"] == "user"), None)
+            known_user_name = user_node["name"] if user_node and user_node["name"] != "User" else None
+
+            extraction = await extract(event.content, known_entities=existing_entities)
+            if extraction.user_name and _key(extraction.user_name) not in _SELF_ALIASES:
+                known_user_name = extraction.user_name.strip()
+                await graph_repo.set_user_entity_name(user_id, known_user_name)
+
+            log.info("Ingest extracted event=%s items=%d user_name=%r", event_id, len(extraction.memories), known_user_name)
             stored = 0
             for m in extraction.memories:
                 stage = "embed"
@@ -73,7 +105,7 @@ async def ingest_event(event_id: uuid.UUID) -> None:
                 outdated = await find_superseded(m.text, candidates)
 
                 stage = "store"
-                await _store_memory(session, user_id, event.id, m, vector)
+                await _store_memory(session, user_id, event.id, m, vector, known_user_name)
                 stored += 1
                 for old_id in outdated:
                     await session.execute(

@@ -49,7 +49,10 @@ async def add_memory(
     )
     for e in entities:
         await _run(
-            "MERGE (e:Entity {user_id: $uid, key: $key}) ON CREATE SET e.name = $name, e.type = $type "
+            "MERGE (e:Entity {user_id: $uid, key: $key}) "
+            "ON CREATE SET e.name = $name, e.type = $type "
+            "ON MATCH SET e.name = CASE WHEN e.key = 'user' AND $name <> 'User' THEN $name ELSE e.name END, "
+            "e.type = CASE WHEN e.key = 'user' THEN 'person' ELSE e.type END "
             "WITH e MATCH (m:Memory {id: $mid}) MERGE (m)-[:MENTIONS]->(e)",
             uid=user_id, key=e["key"], name=e["name"], type=e["type"], mid=memory_id,
         )
@@ -122,3 +125,60 @@ async def entity_memories(user_id: str, key: str) -> list[dict]:
         f"WHERE n.valid_to IS NULL {MEMORY_FIELDS}, 0.0 AS score ORDER BY n.importance DESC",
         uid=user_id, key=key,
     )
+
+
+async def list_entities(user_id: str, limit: int = 30) -> list[dict]:
+    return await _run(
+        "MATCH (e:Entity {user_id: $uid}) "
+        "OPTIONAL MATCH (e)<-[:MENTIONS]-(m:Memory) WHERE m.valid_to IS NULL "
+        "RETURN e.key AS key, e.name AS name, e.type AS type, count(m) AS weight "
+        "ORDER BY weight DESC LIMIT $limit",
+        uid=user_id, limit=limit,
+    )
+
+
+async def merge_entity_into_user(user_id: str, alias_key: str, display_name: str = "User") -> None:
+    """Fold a duplicate self-entity (e.g. 'the user' or user's raw name) into canonical key='user'."""
+    if not alias_key or alias_key == "user":
+        return
+    await _run(
+        "MERGE (u:Entity {user_id: $uid, key: 'user'}) "
+        "ON CREATE SET u.name = $name, u.type = 'person' "
+        "WITH u MATCH (dup:Entity {user_id: $uid, key: $alias}) "
+        "OPTIONAL MATCH (m:Memory)-[me:MENTIONS]->(dup) "
+        "FOREACH (_ IN CASE WHEN m IS NULL THEN [] ELSE [1] END | MERGE (m)-[:MENTIONS]->(u))",
+        uid=user_id, alias=alias_key, name=display_name,
+    )
+    await _run(
+        "MATCH (u:Entity {user_id: $uid, key: 'user'}), (dup:Entity {user_id: $uid, key: $alias}) "
+        "MATCH (dup)-[out:RELATES]->(target:Entity) "
+        "WHERE target.key <> 'user' AND target.key <> $alias "
+        "MERGE (u)-[r:RELATES {user_id: $uid, predicate: out.predicate, memory_id: out.memory_id}]->(target) "
+        "ON CREATE SET r.valid_from = out.valid_from, r.valid_to = out.valid_to",
+        uid=user_id, alias=alias_key,
+    )
+    await _run(
+        "MATCH (u:Entity {user_id: $uid, key: 'user'}), (dup:Entity {user_id: $uid, key: $alias}) "
+        "MATCH (src:Entity)-[inc:RELATES]->(dup) "
+        "WHERE src.key <> 'user' AND src.key <> $alias "
+        "MERGE (src)-[r:RELATES {user_id: $uid, predicate: inc.predicate, memory_id: inc.memory_id}]->(u) "
+        "ON CREATE SET r.valid_from = inc.valid_from, r.valid_to = inc.valid_to",
+        uid=user_id, alias=alias_key,
+    )
+    await _run(
+        "MATCH (dup:Entity {user_id: $uid, key: $alias}) DETACH DELETE dup",
+        uid=user_id, alias=alias_key,
+    )
+
+
+async def set_user_entity_name(user_id: str, name: str) -> None:
+    """Ensure canonical user node has display `name` and fold common self aliases into it."""
+    clean = name.strip()
+    if not clean:
+        return
+    await _run(
+        "MERGE (u:Entity {user_id: $uid, key: 'user'}) SET u.name = $name, u.type = 'person'",
+        uid=user_id, name=clean,
+    )
+    for alias in ("the user", " ".join(clean.lower().split())):
+        await merge_entity_into_user(user_id, alias, clean)

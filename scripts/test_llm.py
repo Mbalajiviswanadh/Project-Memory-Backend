@@ -24,6 +24,7 @@ from langchain.chat_models import init_chat_model
 
 from app.core.config import get_settings
 from app.services.extraction import SYSTEM_PROMPT, Extraction
+from app.services.llm import get_structured_llm
 
 
 async def run_test(provider: str, model: str, text: str) -> int:
@@ -43,10 +44,16 @@ async def run_test(provider: str, model: str, text: str) -> int:
         print(f"[FAIL] chat       ({ms:6.0f} ms) - {type(exc).__name__}: {exc}")
         return 1
 
-    # 2. Structured output / tool-calling check (used by memory extraction)
+    # 2. Structured output check (matches production extraction.py)
     t1 = time.perf_counter()
     try:
-        structured = llm.with_structured_output(Extraction)
+        s = get_settings()
+        if provider == s.llm_provider and model == s.llm_model:
+            structured = get_structured_llm(Extraction)
+        elif provider == "groq" and model.startswith("openai/gpt-oss"):
+            structured = llm.with_structured_output(Extraction, method="json_schema", strict=True)
+        else:
+            structured = llm.with_structured_output(Extraction)
         raw = await structured.ainvoke([("system", SYSTEM_PROMPT), ("human", text)])
         result = raw if isinstance(raw, Extraction) else Extraction.model_validate(raw)
         ms = (time.perf_counter() - t1) * 1000
