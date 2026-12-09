@@ -1,4 +1,5 @@
 """Password hashing, JWTs and API keys. Pure functions, no database access."""
+import base64
 import hashlib
 import hmac
 import os
@@ -22,18 +23,31 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(digest.hex(), digest_hex)
 
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(
+    user_id: str,
+    *,
+    connection_id: str | None = None,
+    expires_minutes: int | None = None,
+) -> str:
     s = get_settings()
-    exp = datetime.now(timezone.utc) + timedelta(minutes=s.jwt_expire_minutes)
-    return jwt.encode({"sub": user_id, "exp": exp}, s.jwt_secret, algorithm="HS256")
+    ttl = expires_minutes if expires_minutes is not None else s.jwt_expire_minutes
+    exp = datetime.now(timezone.utc) + timedelta(minutes=ttl)
+    payload: dict = {"sub": user_id, "exp": exp}
+    if connection_id:
+        payload["cid"] = connection_id
+    return jwt.encode(payload, s.jwt_secret, algorithm="HS256")
+
+
+def decode_access_token_payload(token: str) -> dict | None:
+    try:
+        return jwt.decode(token, get_settings().jwt_secret, algorithms=["HS256"])
+    except jwt.PyJWTError:
+        return None
 
 
 def decode_access_token(token: str) -> str | None:
-    try:
-        payload = jwt.decode(token, get_settings().jwt_secret, algorithms=["HS256"])
-        return payload["sub"]
-    except jwt.PyJWTError:
-        return None
+    payload = decode_access_token_payload(token)
+    return payload.get("sub") if payload else None
 
 
 def generate_api_key() -> str:
@@ -42,3 +56,17 @@ def generate_api_key() -> str:
 
 def hash_api_key(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
+
+
+def generate_opaque_token(prefix: str = "") -> str:
+    return f"{prefix}{secrets.token_urlsafe(32)}"
+
+
+def hash_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def verify_pkce_s256(code_verifier: str, code_challenge: str) -> bool:
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return hmac.compare_digest(computed, code_challenge)

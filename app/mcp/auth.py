@@ -1,13 +1,23 @@
 """ASGI middleware that authenticates /mcp requests.
 
-Accepts `Authorization: Bearer <api key or JWT>` or, for connectors that only take a URL,
-`?api_key=<key>`. Replace with full OAuth 2.1 (PKCE + dynamic client registration) later.
+Accepts `Authorization: Bearer <OAuth access token, JWT, or API key>` or `?api_key=<key>`.
+Returns RFC 9728 `resource_metadata` in `WWW-Authenticate` on 401 so MCP clients discover OAuth 2.1.
 """
 import json
 from urllib.parse import parse_qs
 
+from app.core.config import get_settings
 from app.mcp.context import current_user
 from app.services.auth_service import user_id_from_credential
+
+
+def _base_from_scope(scope, headers: dict[str, str]) -> str:
+    configured = get_settings().public_base_url.rstrip("/")
+    if configured and not configured.startswith("http://localhost") and not configured.startswith("http://127.0.0.1"):
+        return configured
+    proto = headers.get("x-forwarded-proto") or scope.get("scheme", "http")
+    host = headers.get("x-forwarded-host") or headers.get("host") or "localhost:8000"
+    return f"{proto}://{host}".rstrip("/")
 
 
 class McpAuthMiddleware:
@@ -27,9 +37,20 @@ class McpAuthMiddleware:
 
         user_id = await user_id_from_credential(token) if token else None
         if not user_id:
+            base = _base_from_scope(scope, headers)
+            www_auth = (
+                f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource", '
+                f'scope="mcp:tools"'
+            )
             body = json.dumps({"error": "unauthorized"}).encode()
-            await send({"type": "http.response.start", "status": 401,
-                        "headers": [(b"content-type", b"application/json"), (b"www-authenticate", b"Bearer")]})
+            await send({
+                "type": "http.response.start",
+                "status": 401,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"www-authenticate", www_auth.encode()),
+                ],
+            })
             await send({"type": "http.response.body", "body": body})
             return
 

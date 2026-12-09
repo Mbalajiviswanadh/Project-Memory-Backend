@@ -1,5 +1,5 @@
 """Neo4j driver singleton (knowledge graph + vector index)."""
-from neo4j import AsyncDriver, AsyncGraphDatabase, TrustCustomCAs
+from neo4j import AsyncDriver, AsyncGraphDatabase, NotificationMinimumSeverity, TrustCustomCAs
 
 from app.core.config import get_settings
 
@@ -7,19 +7,21 @@ _driver: AsyncDriver | None = None
 
 
 def _build_driver_kwargs(uri: str) -> tuple[str, dict]:
-    """Use certifi CA bundle for +s:// URIs so Windows/uv Python verifies AuraDB TLS certs."""
+    """Use certifi CA bundle for +s:// URIs and suppress noisy INFO schema notifications."""
+    kwargs: dict = {"notifications_min_severity": NotificationMinimumSeverity.WARNING}
     for scheme in ("neo4j+s://", "bolt+s://"):
         if uri.startswith(scheme):
             try:
                 import certifi
             except ImportError:
-                return uri, {}
+                return uri, kwargs
             base_uri = uri.replace("+s://", "://", 1)
-            return base_uri, {
-                "encrypted": True,
-                "trusted_certificates": TrustCustomCAs(certifi.where()),
-            }
-    return uri, {}
+            kwargs.update(
+                encrypted=True,
+                trusted_certificates=TrustCustomCAs(certifi.where()),
+            )
+            return base_uri, kwargs
+    return uri, kwargs
 
 
 def get_driver() -> AsyncDriver:

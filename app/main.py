@@ -9,6 +9,7 @@ from app.db.neo4j import close_driver
 from app.db.postgres import init_db
 from app.mcp.auth import McpAuthMiddleware
 from app.mcp.server import mcp, mcp_app
+from app.oauth import router as oauth_router
 from app.services import graph_repo
 
 
@@ -36,5 +37,6 @@ async def health():
 
 
 app.include_router(api_router)
-# Mounted last at "/" so /api and /health win; the MCP endpoint is served at /mcp.
+app.include_router(oauth_router)
+# Mounted last at "/" so /api, /.well-known, /oauth, and /health win; MCP is served at /mcp.
 app.mount("/", McpAuthMiddleware(mcp_app))
